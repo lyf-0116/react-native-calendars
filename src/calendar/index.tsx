@@ -6,7 +6,7 @@ import {AccessibilityInfo, View, ViewStyle, StyleProp} from 'react-native';
 // @ts-expect-error
 import GestureRecognizer, {swipeDirections} from 'react-native-swipe-gestures';
 import constants from '../commons/constants';
-import {page, isGTE, isLTE, sameMonth} from '../dateutils';
+import {page, isCalendarDateInRange, sameMonth} from '../dateutils';
 import {xdateToData, parseDate, toMarkingFormat} from '../interface';
 import {getState} from '../day-state-manager';
 import {extractHeaderProps, extractDayProps} from '../componentUpdater';
@@ -80,6 +80,8 @@ const Calendar = (props: CalendarProps & ContextProp) => {
     onDayLongPress,
     onMonthChange,
     onVisibleMonthsChange,
+    disabledByDefault,
+    disabledByWeekDays,
     disableMonthChange,
     enableSwipeMonths,
     hideExtraDays,
@@ -125,16 +127,29 @@ const Calendar = (props: CalendarProps & ContextProp) => {
 
   const handleDayInteraction = useCallback((date: DateData, interaction?: (date: DateData) => void) => {
     const day = new XDate(date.dateString);
+    const isOutsideMonth = !sameMonth(day, currentMonth);
+    const isDisabledByWeekDay = Boolean(disabledByWeekDays?.includes(day.getDay()));
+    const isBlockedAdjacentMonth = isOutsideMonth && Boolean(disableMonthChange);
+    const isWithinDateRange = allowSelectionOutOfRange || isCalendarDateInRange(day, minDate, maxDate);
 
-    if (allowSelectionOutOfRange || !(minDate && !isGTE(day, new XDate(minDate))) && !(maxDate && !isLTE(day, new XDate(maxDate)))) {
-      if (!disableMonthChange) {
+    if (isWithinDateRange && !disabledByDefault && !isDisabledByWeekDay && !isBlockedAdjacentMonth) {
+      if (!disableMonthChange && isOutsideMonth) {
         updateMonth(day);
       }
       if (interaction) {
         interaction(date);
       }
     }
-  }, [minDate, maxDate, allowSelectionOutOfRange, disableMonthChange, updateMonth]);
+  }, [
+    currentMonth,
+    minDate,
+    maxDate,
+    allowSelectionOutOfRange,
+    disabledByDefault,
+    disabledByWeekDays,
+    disableMonthChange,
+    updateMonth
+  ]);
 
   const _onDayPress = useCallback((date?: DateData) => {
     if (date)
@@ -196,11 +211,16 @@ const Calendar = (props: CalendarProps & ContextProp) => {
     const dayProps = extractDayProps(props);
     const dateString = toMarkingFormat(day);
     const disableDaySelection = isEmpty(props.context);
+    const isAdjacentMonthDay = !sameMonth(day, currentMonth);
+    const disableAdjacentMonthTouch = isAdjacentMonthDay && Boolean(disableMonthChange);
+    const disableAllTouchEventsForDisabledDays =
+      dayProps.disableAllTouchEventsForDisabledDays || disableAdjacentMonthTouch;
 
     return (
       <View style={style.current.dayContainer} key={id}>
         <Day
           {...dayProps}
+          disableAllTouchEventsForDisabledDays={disableAllTouchEventsForDisabledDays}
           testID={`${testID}.day_${dateString}`}
           date={dateString}
           state={getState(day, currentMonth, props, disableDaySelection)}

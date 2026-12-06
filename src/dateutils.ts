@@ -23,6 +23,41 @@ export function sameDate(a?: XDate, b?: XDate) {
   }
 }
 
+const calendarDayMilliseconds = 24 * 60 * 60 * 1000;
+
+function toCalendarDayKey(date: XDate | string) {
+  const calendarDate = date instanceof XDate ? date : new XDate(date);
+  return toMarkingFormat(calendarDate);
+}
+
+export function compareCalendarDays(a: XDate | string, b: XDate | string) {
+  const aKey = toCalendarDayKey(a);
+  const bKey = toCalendarDayKey(b);
+
+  if (aKey < bKey) {
+    return -1;
+  }
+  if (aKey > bKey) {
+    return 1;
+  }
+  return 0;
+}
+
+export function isSameCalendarDay(a: XDate | string, b: XDate | string) {
+  return compareCalendarDays(a, b) === 0;
+}
+
+export function isCalendarDateInRange(date: XDate | string, minDate?: string, maxDate?: string) {
+  return (!minDate || compareCalendarDays(date, minDate) >= 0) && (!maxDate || compareCalendarDays(date, maxDate) <= 0);
+}
+
+export function getCalendarDayDifference(from: XDate | string, to: XDate | string) {
+  const fromKey = toCalendarDayKey(from);
+  const toKey = toCalendarDayKey(to);
+  const milliseconds = new XDate(toKey, true).getTime() - new XDate(fromKey, true).getTime();
+  return Math.round(milliseconds / calendarDayMilliseconds);
+}
+
 export function onSameDateRange({
   firstDay,
   secondDay,
@@ -130,28 +165,29 @@ export function page(date: XDate, firstDayOfWeek = 0, showSixWeeks = false) {
   let before: XDate[] = [];
   let after: XDate[] = [];
 
-  const fdow = (7 + firstDayOfWeek) % 7 || 7;
-  const ldow = (fdow + 6) % 7;
-
-  firstDayOfWeek = firstDayOfWeek || 0;
+  const normalizedFirstDayOfWeek = ((Number(firstDayOfWeek) % 7) + 7) % 7;
+  const weekStartDay = normalizedFirstDayOfWeek === 0 ? 7 : normalizedFirstDayOfWeek;
+  const weekEndDay = (weekStartDay + 6) % 7;
 
   const from = days[0].clone();
-  const daysBefore = from.getDay();
 
-  if (from.getDay() !== fdow) {
-    from.addDays(-(from.getDay() + 7 - fdow) % 7);
+  if (from.getDay() !== weekStartDay) {
+    from.addDays(-(from.getDay() + 7 - weekStartDay) % 7);
   }
 
   const to = days[days.length - 1].clone();
   const day = to.getDay();
-  if (day !== ldow) {
-    to.addDays((ldow + 7 - day) % 7);
+  if (day !== weekEndDay) {
+    to.addDays((weekEndDay + 7 - day) % 7);
   }
 
-  const daysForSixWeeks = (daysBefore + days.length) / 6 >= 6;
-
-  if (showSixWeeks && !daysForSixWeeks) {
-    to.addDays(7);
+  if (showSixWeeks) {
+    const leadingDays = (days[0].getDay() - normalizedFirstDayOfWeek + 7) % 7;
+    const weekCount = Math.ceil((leadingDays + days.length) / 7);
+    const missingWeeks = Math.max(0, 6 - weekCount);
+    if (missingWeeks > 0) {
+      to.addDays(missingWeeks * 7);
+    }
   }
 
   if (isLTE(from, days[0])) {
@@ -166,7 +202,7 @@ export function page(date: XDate, firstDayOfWeek = 0, showSixWeeks = false) {
 }
 
 export function isDateNotInRange(date: XDate, minDate: string, maxDate: string) {
-  return (minDate && !isGTE(date, new XDate(minDate))) || (maxDate && !isLTE(date, new XDate(maxDate)));
+  return !isCalendarDateInRange(date, minDate || undefined, maxDate || undefined);
 }
 
 export function getWeekDates(date: string, firstDay = 0, format?: string) {

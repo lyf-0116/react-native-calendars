@@ -7,8 +7,6 @@ export function getState(day: XDate, current: XDate, props: any, disableDaySelec
 
   if (!disableDaySelection && (context?.selectedDate ?? toMarkingFormat(current)) === toMarkingFormat(day)) {
     state = 'selected';
-  } else if (isToday(day)) {
-    state = 'today';
   } else if (disabledByDefault) {
     state = 'disabled';
   } else if (isDateNotInRange(day, minDate, maxDate)) {
@@ -17,6 +15,8 @@ export function getState(day: XDate, current: XDate, props: any, disableDaySelec
     state = 'disabled';
   } else if (disabledByWeekDays && disabledByWeekDays.indexOf(day.getDay()) !== -1) {
     state = 'disabled';
+  } else if (isToday(day)) {
+    state = 'today';
   }
 
   return state;
