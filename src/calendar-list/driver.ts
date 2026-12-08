@@ -17,6 +17,10 @@ export class CalendarListDriver {
     return render(element);
   }
 
+  rerender(element: React.ReactElement) {
+    screen.rerender(element);
+  }
+
   /** List */
 
   // fireOnViewableItemsChanged(changed: any[], visibleItems: any[]) {
@@ -24,8 +28,47 @@ export class CalendarListDriver {
   // }
 
   getListProps() {
-    const props = screen.getByTestId(`${this.testID}.list`).props;
+    const props = this.getList().props;
     return props;
+  }
+
+  getList() {
+    return screen.getByTestId(`${this.testID}.list`);
+  }
+
+  scrollToIndex(index: number) {
+    const {data, getItemLayout} = this.getListProps();
+    const offset = getItemLayout(undefined, index).offset;
+    const width = getItemLayout(undefined, index).length;
+    fireEvent(this.getList(), 'scroll', {
+      timeStamp: Date.now(),
+      nativeEvent: {
+        contentOffset: {x: offset, y: 0},
+        contentSize: {width: width * data.length, height: 360},
+        layoutMeasurement: {width, height: 360}
+      }
+    });
+  }
+
+  endScrollAtIndex(index: number) {
+    const {data, getItemLayout} = this.getListProps();
+    const offset = getItemLayout(undefined, index).offset;
+    fireEvent(this.getList(), 'momentumScrollEnd', {
+      timeStamp: Date.now(),
+      nativeEvent: {
+        contentOffset: {x: offset, y: 0},
+        contentSize: {width: getItemLayout(undefined, index).length * data.length, height: 360},
+        layoutMeasurement: {width: getItemLayout(undefined, index).length, height: 360}
+      }
+    });
+  }
+
+  layout(width: number) {
+    fireEvent(this.getList(), 'layout', {
+      nativeEvent: {
+        layout: {width, height: 360}
+      }
+    });
   }
 
   getItemTestID(date: string) {

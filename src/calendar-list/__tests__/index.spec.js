@@ -108,6 +108,17 @@ describe('CalendarList', () => {
         expect(onMonthChangeMock).not.toHaveBeenCalled();
         expect(onVisibleMonthsChangeMock).not.toHaveBeenCalled();
       });
+
+      it('should initially land on the requested month', () => {
+        const initialMonthDriver = new CalendarListDriver(
+          'initialMonthCalendarList',
+          <TestCase testID="initialMonthCalendarList" current="2022-11-09" horizontal={true} staticHeader={true}/>
+        );
+
+        expect(initialMonthDriver.getStaticHeaderTitle()).toBe(getMonthTitle('2022-11-09'));
+        expect(initialMonthDriver.getListProps().initialScrollIndex).toBe(50);
+        expect(initialMonthDriver.getListItem('2022-11-09')).toBeDefined();
+      });
     });
 
     describe('Static Header Arrows', () => {
@@ -133,16 +144,86 @@ describe('CalendarList', () => {
       });
     });
 
-    // describe('List Scroll', () => {
-    //   it('scroll to next month', () => {
-    //     driver.fireOnViewableItemsChanged(changed, visibleItems);
+    describe('List Scroll', () => {
+      it('should update the header and report the page as soon as it becomes current', () => {
+        driver.scrollToIndex(51);
 
-    //     expect(onMonthChangeMock).toHaveBeenCalled();
-    //     expect(onMonthChangeMock).toHaveBeenCalledWith(nextMonthData);
-    //     expect(onVisibleMonthsChangeMock).toHaveBeenCalledWith([nextMonthData]);
+        expect(onMonthChangeMock).toHaveBeenCalledWith(nextMonthData);
+        expect(onVisibleMonthsChangeMock).toHaveBeenCalledWith([nextMonthData]);
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle(NEXT_MONTH));
+      });
 
-    //     expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle(NEXT_MONTH));
-    //   });
-    // });
+      it('should not skip a month when scrolling quickly over it', () => {
+        driver.scrollToIndex(52);
+
+        expect(onMonthChangeMock).toHaveBeenCalledTimes(2);
+        expect(onMonthChangeMock).toHaveBeenNthCalledWith(1, nextMonthData);
+        expect(onMonthChangeMock).toHaveBeenNthCalledWith(2, {
+          dateString: '2022-11-09',
+          day: 9,
+          month: 11,
+          timestamp: 1667952000000,
+          year: 2022
+        });
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle('2022-11-09'));
+      });
+
+      it('should use the measured width for horizontal paging', () => {
+        driver.layout(320);
+        driver.scrollToIndex(51);
+
+        expect(driver.getListProps().getItemLayout(undefined, 51).length).toBe(320);
+        expect(onMonthChangeMock).toHaveBeenCalledWith(nextMonthData);
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle(NEXT_MONTH));
+      });
+
+      it('should jump directly to an externally selected month and keep paging from it', () => {
+        driver.rerender(<TestCase current="2022-11-09" horizontal={true} staticHeader={true} animateScroll={true}/>);
+
+        expect(onMonthChangeMock).toHaveBeenCalledTimes(1);
+        expect(onMonthChangeMock).toHaveBeenCalledWith({
+          dateString: '2022-11-09',
+          day: 9,
+          month: 11,
+          timestamp: 1667952000000,
+          year: 2022
+        });
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle('2022-11-09'));
+
+        driver.scrollToIndex(51);
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle('2022-11-09'));
+        expect(onMonthChangeMock).toHaveBeenCalledTimes(1);
+
+        driver.endScrollAtIndex(52);
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle('2022-11-09'));
+
+        driver.pressRightArrow();
+
+        expect(onMonthChangeMock).toHaveBeenLastCalledWith({
+          dateString: '2022-12-09',
+          day: 9,
+          month: 12,
+          timestamp: 1670544000000,
+          year: 2022
+        });
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle('2022-12-09'));
+      });
+
+      it('should keep the current page aligned after the scroll range changes', () => {
+        driver.rerender(
+          <TestCase
+            horizontal={true}
+            staticHeader={true}
+            pastScrollRange={20}
+            futureScrollRange={5}
+          />
+        );
+
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle(CURRENT));
+        driver.scrollToIndex(21);
+
+        expect(driver.getStaticHeaderTitle()).toBe(getMonthTitle(NEXT_MONTH));
+      });
+    });
   });
 });

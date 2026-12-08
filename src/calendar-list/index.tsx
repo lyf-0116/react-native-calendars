@@ -2,19 +2,27 @@ import findIndex from 'lodash/findIndex';
 import PropTypes from 'prop-types';
 import XDate from 'xdate';
 import React, {forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
-import {AccessibilityInfo, FlatList, FlatListProps, View, ViewStyle} from 'react-native';
+import {
+  AccessibilityInfo,
+  FlatList,
+  FlatListProps,
+  LayoutChangeEvent,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  useWindowDimensions,
+  View,
+  ViewStyle
+} from 'react-native';
 
 import {extractCalendarProps, extractHeaderProps} from '../componentUpdater';
 import {parseDate, toMarkingFormat, xdateToData} from '../interface';
 import {page, sameDate, sameMonth} from '../dateutils';
 import constants from '../commons/constants';
-import {useDidUpdate} from '../hooks';
 import {ContextProp} from '../types';
 import styleConstructor from './style';
 import Calendar, {CalendarProps} from '../calendar';
 import CalendarListItem from './item';
 import CalendarHeader from '../calendar/header/index';
-import isEqual from 'lodash/isEqual';
 
 const CALENDAR_WIDTH = constants.screenWidth;
 const CALENDAR_HEIGHT = 360;
@@ -75,7 +83,7 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
     pastScrollRange = PAST_SCROLL_RANGE,
     futureScrollRange = FUTURE_SCROLL_RANGE,
     calendarHeight = CALENDAR_HEIGHT,
-    calendarWidth = CALENDAR_WIDTH,
+    calendarWidth,
     calendarStyle,
     animateScroll = false,
     showScrollIndicator = false,
@@ -93,6 +101,8 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
     scrollsToTop = false,
     keyExtractor = (_: any, index: number) => String(index),
     keyboardShouldPersistTaps,
+    onScroll,
+    scrollEventThrottle = 16,
     onScrollBeginDrag,
     onScrollEndDrag,
     onMomentumScrollBegin,
@@ -108,7 +118,10 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
 
   const calendarProps = extractCalendarProps(props);
   const headerProps = extractHeaderProps(props);
-  const calendarSize = horizontal ? calendarWidth : calendarHeight;
+  const windowDimensions = useWindowDimensions();
+  const [measuredCalendarWidth, setMeasuredCalendarWidth] = useState<number>();
+  const effectiveCalendarWidth = calendarWidth ?? measuredCalendarWidth ?? (windowDimensions.width || CALENDAR_WIDTH);
+  const calendarSize = horizontal ? effectiveCalendarWidth : calendarHeight;
   const shouldUseStaticHeader = staticHeader && horizontal;
 
   const [currentMonth, setCurrentMonth] = useState(parseDate(current));
@@ -125,6 +138,13 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
   const range = useRef(horizontal ? 1 : 3);
   const initialDate = useRef(parseDate(current) || new XDate());
   const visibleMonth = useRef(currentMonth);
+  const currentMonthRef = useRef(currentMonth);
+  const scrollTargetIndex = useRef<number | null>(null);
+  const lastPageIndex = useRef<number | null>(null);
+  const previousCalendarSize = useRef(calendarSize);
+  const previousScrollRanges = useRef({past: pastScrollRange, future: futureScrollRange});
+  const previousCurrent = useRef(current);
+  const scrollToMonthRef = useRef<(date: XDate | string, animated?: boolean) => void>();
 
   const items: XDate[] = useMemo(() => {
     const months: any[] = [];
@@ -144,32 +164,124 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
   }, [propsStyle]);
 
   const initialDateIndex = useMemo(() => {
-    return findIndex(items, function(item) {
+    return findIndex(items, function (item) {
       return item.toString() === initialDate.current?.toString();
     });
   }, [items]);
 
-  const getDateIndex = useCallback((date: string) => {
-    return findIndex(items, function(item) {
-      return item.toString() === date.toString();
-    });
-  }, [items]);
+  const getDateIndex = useCallback(
+    (date: XDate | string) => {
+      return findIndex(items, function (item) {
+        return item.toString() === date.toString();
+      });
+    },
+    [items]
+  );
+
+  const getMonthIndex = useCallback(
+    (date?: XDate) => {
+      return findIndex(items, function (item) {
+        return sameMonth(item, date);
+      });
+    },
+    [items]
+  );
+
+  const reportMonthChange = useCallback(
+    (month: XDate) => {
+      const data = xdateToData(month.clone());
+      onMonthChange?.(data);
+      onVisibleMonthsChange?.([data]);
+      AccessibilityInfo.announceForAccessibility(month.toString('MMMM yyyy'));
+    },
+    [onMonthChange, onVisibleMonthsChange]
+  );
+
+  useEffect(() => {
+    currentMonthRef.current = currentMonth;
+  }, [currentMonth]);
+
+  const updateVisibleMonth = useCallback(
+    (month: XDate, reportSkippedMonths = false) => {
+      const previousMonth = visibleMonth.current;
+      if (sameMonth(previousMonth, month)) {
+        return;
+      }
+
+      if (reportSkippedMonths && previousMonth) {
+        const previousIndex = getMonthIndex(previousMonth);
+        const nextIndex = getMonthIndex(month);
+        if (previousIndex !== -1 && nextIndex !== -1 && Math.abs(nextIndex - previousIndex) > 1) {
+          const step = nextIndex > previousIndex ? 1 : -1;
+          for (let index = previousIndex + step; index !== nextIndex; index += step) {
+            reportMonthChange(items[index]);
+          }
+        }
+      }
+
+      visibleMonth.current = month;
+      currentMonthRef.current = month;
+      setCurrentMonth(month);
+      reportMonthChange(month);
+    },
+    [getMonthIndex, items, reportMonthChange]
+  );
+
+  const scrollToMonth = useCallback(
+    (date: XDate | string, animated = animateScroll) => {
+      const targetDate = parseDate(date);
+      if (!targetDate) {
+        return;
+      }
+
+      const monthIndex = getMonthIndex(targetDate);
+      const diffMonths = Math.round(initialDate.current?.clone().setDate(1).diffMonths(targetDate.clone().setDate(1)));
+      const pageIndex = monthIndex !== -1 ? monthIndex : pastScrollRange + diffMonths;
+      const scrollIndex = shouldFixRTL ? pastScrollRange - diffMonths : pageIndex;
+      const scrollAmount = calendarSize * scrollIndex;
+      const targetMonth = monthIndex !== -1 ? items[monthIndex] : targetDate;
+
+      updateVisibleMonth(targetMonth);
+
+      if (scrollAmount !== 0 && list.current) {
+        scrollTargetIndex.current = animated ? scrollIndex : null;
+        list.current.scrollToOffset({offset: scrollAmount, animated});
+      } else {
+        scrollTargetIndex.current = null;
+      }
+    },
+    [animateScroll, calendarSize, getMonthIndex, items, pastScrollRange, shouldFixRTL, updateVisibleMonth]
+  );
+
+  useEffect(() => {
+    scrollToMonthRef.current = scrollToMonth;
+  }, [scrollToMonth]);
 
   useEffect(() => {
     if (current) {
-      scrollToMonth(new XDate(current));
+      scrollToMonthRef.current?.(new XDate(current), previousCurrent.current !== current && animateScroll);
     }
-  }, [current]);
+    previousCurrent.current = current;
+  }, [animateScroll, current]);
 
-  useDidUpdate(() => {
-    const currMont = currentMonth?.clone();
-    if (currMont) {
-      const data = xdateToData(currMont);
-      onMonthChange?.(data);
-      onVisibleMonthsChange?.([data]);
-      AccessibilityInfo.announceForAccessibility(currMont.toString('MMMM yyyy'));
+  useEffect(() => {
+    if (previousCalendarSize.current === calendarSize) {
+      return;
     }
-  }, [currentMonth]);
+
+    previousCalendarSize.current = calendarSize;
+    scrollToMonth(currentMonthRef.current || initialDate.current, false);
+  }, [calendarSize, scrollToMonth]);
+
+  useEffect(() => {
+    const previousRanges = previousScrollRanges.current;
+    if (previousRanges.past === pastScrollRange && previousRanges.future === futureScrollRange) {
+      return;
+    }
+
+    previousScrollRanges.current = {past: pastScrollRange, future: futureScrollRange};
+    scrollToMonth(currentMonthRef.current || initialDate.current, false);
+  }, [futureScrollRange, pastScrollRange, scrollToMonth]);
 
   const scrollToDay = (date: XDate | string, offset: number, animated: boolean) => {
     const scrollTo = parseDate(date);
@@ -193,76 +305,178 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
     }
   };
 
-  const scrollToMonth = useCallback((date: XDate | string) => {
-    const scrollTo = parseDate(date);
-    const diffMonths = Math.round(initialDate?.current?.clone().setDate(1).diffMonths(scrollTo?.clone().setDate(1)));
-    const scrollAmount = calendarSize * (shouldFixRTL ? pastScrollRange - diffMonths : pastScrollRange + diffMonths);
+  const addMonth = useCallback(
+    (count: number) => {
+      const day = currentMonth?.clone().addMonths(count, true);
+      if (sameMonth(day, currentMonth) || getDateIndex(day) === -1) {
+        return;
+      }
+      scrollToMonth(day);
+    },
+    [currentMonth, getDateIndex, scrollToMonth]
+  );
 
-    if (scrollAmount !== 0) {
-      list?.current?.scrollToOffset({offset: scrollAmount, animated: animateScroll});
-    }
-  }, [calendarSize, shouldFixRTL, pastScrollRange, animateScroll]);
-
-  const addMonth = useCallback((count: number) => {
-    const day = currentMonth?.clone().addMonths(count, true);
-    if (sameMonth(day, currentMonth) || getDateIndex(day) === -1) {
-      return;
-    }
-    scrollToMonth(day);
-    setCurrentMonth(day);
-  }, [currentMonth, scrollToMonth]);
-
-  const getMarkedDatesForItem = useCallback((item?: XDate) => {
-    if (markedDates && item) {
-      for (const [key, _] of Object.entries(markedDates)) {
-        if (sameMonth(new XDate(key), new XDate(item))) {
-          return markedDates;
+  const getMarkedDatesForItem = useCallback(
+    (item?: XDate) => {
+      if (markedDates && item) {
+        for (const key of Object.keys(markedDates)) {
+          if (sameMonth(new XDate(key), new XDate(item))) {
+            return markedDates;
+          }
         }
       }
-    }
-  }, [markedDates]);
+    },
+    [markedDates]
+  );
 
-  const getItemLayout = useCallback((_: ArrayLike<XDate> | undefined | null, index: number) => {
-    return {
-      length: calendarSize,
-      offset: calendarSize * index,
-      index
-    };
-  }, []);
+  const getItemLayout = useCallback(
+    (_: ArrayLike<XDate> | undefined | null, index: number) => {
+      return {
+        length: calendarSize,
+        offset: calendarSize * index,
+        index
+      };
+    },
+    [calendarSize]
+  );
 
-  const isDateInRange = useCallback((date) => {
-    for (let i = -range.current; i <= range.current; i++) {
-      const newMonth = currentMonth?.clone().addMonths(i, true);
-      if (sameMonth(date, newMonth)) {
-        return true;
+  const getPageIndex = useCallback(
+    (offset: number) => {
+      if (!items.length || calendarSize <= 0) {
+        return -1;
       }
-    }
-    return false;
-  }, [currentMonth]);
 
-  const renderItem = useCallback(({item}: {item: XDate}) => {
-    const dateString = toMarkingFormat(item);
-    const [year, month] = dateString.split('-');
-    const testId = `${testID}.item_${year}-${month}`;
-    const onHeaderLayoutToPass = shouldMeasureHeader.current ? onHeaderLayout : undefined;
-    shouldMeasureHeader.current = false;
-    return (
-      <CalendarListItem
-        {...calendarProps}
-        testID={testId}
-        markedDates={getMarkedDatesForItem(item)}
-        item={item}
-        style={calendarStyle}
-        // @ts-expect-error - type mismatch - ScrollView's 'horizontal' is nullable
-        horizontal={horizontal}
-        calendarWidth={calendarWidth}
-        calendarHeight={calendarHeight}
-        scrollToMonth={scrollToMonth}
-        visible={isDateInRange(item)}
-        onHeaderLayout={onHeaderLayoutToPass}
-      />
-    );
-  }, [horizontal, calendarStyle, calendarWidth, testID, getMarkedDatesForItem, isDateInRange, calendarProps]);
+      const rawIndex = Math.max(0, Math.min(items.length - 1, Math.round(offset / calendarSize)));
+      if (!shouldFixRTL) {
+        return rawIndex;
+      }
+
+      return Math.max(0, Math.min(items.length - 1, pastScrollRange * 2 - rawIndex));
+    },
+    [calendarSize, items.length, pastScrollRange, shouldFixRTL]
+  );
+
+  const syncCurrentMonthFromOffset = useCallback(
+    (offset: number, reportSkippedMonths = false) => {
+      const index = getPageIndex(offset);
+      if (index !== -1) {
+        lastPageIndex.current = index;
+        updateVisibleMonth(items[index], reportSkippedMonths);
+      }
+      return index;
+    },
+    [getPageIndex, items, updateVisibleMonth]
+  );
+
+  const handleListLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = event.nativeEvent.layout.width;
+      if (horizontal && !calendarWidth && width > 0 && width !== measuredCalendarWidth) {
+        setMeasuredCalendarWidth(width);
+      }
+      onLayout?.(event);
+    },
+    [calendarWidth, horizontal, measuredCalendarWidth, onLayout]
+  );
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (horizontal) {
+        const offset = event.nativeEvent.contentOffset.x;
+        const pageIndex = getPageIndex(offset);
+        const targetIndex = scrollTargetIndex.current;
+
+        if (targetIndex === null) {
+          syncCurrentMonthFromOffset(offset, true);
+        } else if (pageIndex === targetIndex) {
+          scrollTargetIndex.current = null;
+        }
+      }
+      onScroll?.(event);
+    },
+    [getPageIndex, horizontal, onScroll, syncCurrentMonthFromOffset]
+  );
+
+  const handleScrollBeginDrag = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrollTargetIndex.current = null;
+      onScrollBeginDrag?.(event);
+    },
+    [onScrollBeginDrag]
+  );
+
+  const handleScrollEndDrag = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (horizontal) {
+        syncCurrentMonthFromOffset(event.nativeEvent.contentOffset.x, true);
+      }
+      onScrollEndDrag?.(event);
+    },
+    [horizontal, onScrollEndDrag, syncCurrentMonthFromOffset]
+  );
+
+  const handleMomentumScrollEnd = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const targetIndex = scrollTargetIndex.current;
+      scrollTargetIndex.current = null;
+      if (horizontal) {
+        syncCurrentMonthFromOffset(event.nativeEvent.contentOffset.x, targetIndex === null);
+      }
+      onMomentumScrollEnd?.(event);
+    },
+    [horizontal, onMomentumScrollEnd, syncCurrentMonthFromOffset]
+  );
+
+  const isDateInRange = useCallback(
+    date => {
+      for (let i = -range.current; i <= range.current; i++) {
+        const newMonth = (currentMonth || initialDate.current)?.clone().addMonths(i, true);
+        if (sameMonth(date, newMonth)) {
+          return true;
+        }
+      }
+      return false;
+    },
+    [currentMonth]
+  );
+
+  const renderItem = useCallback(
+    ({item}: {item: XDate}) => {
+      const dateString = toMarkingFormat(item);
+      const [year, month] = dateString.split('-');
+      const testId = `${testID}.item_${year}-${month}`;
+      const onHeaderLayoutToPass = shouldMeasureHeader.current ? onHeaderLayout : undefined;
+      shouldMeasureHeader.current = false;
+      return (
+        <CalendarListItem
+          {...calendarProps}
+          testID={testId}
+          markedDates={getMarkedDatesForItem(item)}
+          item={item}
+          style={calendarStyle}
+          // @ts-expect-error - type mismatch - ScrollView's 'horizontal' is nullable
+          horizontal={horizontal}
+          calendarWidth={effectiveCalendarWidth}
+          calendarHeight={calendarHeight}
+          scrollToMonth={scrollToMonth}
+          visible={isDateInRange(item)}
+          onHeaderLayout={onHeaderLayoutToPass}
+        />
+      );
+    },
+    [
+      calendarProps,
+      calendarHeight,
+      calendarStyle,
+      effectiveCalendarWidth,
+      getMarkedDatesForItem,
+      horizontal,
+      isDateInRange,
+      onHeaderLayout,
+      scrollToMonth,
+      testID
+    ]
+  );
 
   const renderStaticHeader = () => {
     if (shouldUseStaticHeader) {
@@ -289,27 +503,49 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
     viewAreaCoveragePercentThreshold: 20
   });
 
-  const onViewableItemsChanged = useCallback(({viewableItems}: any) => {
-    const newVisibleMonth = parseDate(viewableItems[0]?.item);
-    if (shouldFixRTL) {
-      const centerIndex = items.findIndex((item) => isEqual(parseDate(current), item));
-      const adjustedOffset = centerIndex - items.findIndex((item) => isEqual(newVisibleMonth, item));
-      visibleMonth.current = items[centerIndex + adjustedOffset];
-      setCurrentMonth(visibleMonth.current);
-    } else {
-      if (!sameDate(visibleMonth?.current, newVisibleMonth)) {
-        visibleMonth.current = newVisibleMonth;
-        setCurrentMonth(visibleMonth.current);
+  const onViewableItemsChanged = useCallback(
+    ({viewableItems}: any) => {
+      if (scrollTargetIndex.current !== null) {
+        return;
       }
-    }
-  }, [items, shouldFixRTL, current]);
+
+      const newVisibleMonth = parseDate(viewableItems[0]?.item);
+      const rawIndex = getMonthIndex(newVisibleMonth);
+      if (rawIndex === -1) {
+        return;
+      }
+
+      const index = shouldFixRTL ? pastScrollRange * 2 - rawIndex : rawIndex;
+      if (horizontal && lastPageIndex.current !== null && index !== lastPageIndex.current) {
+        return;
+      }
+
+      if (index !== -1) {
+        updateVisibleMonth(items[index], Boolean(horizontal));
+      }
+    },
+    [getMonthIndex, horizontal, items, pastScrollRange, shouldFixRTL, updateVisibleMonth]
+  );
+
+  const onViewableItemsChangedRef = useRef(onViewableItemsChanged);
+
+  useEffect(() => {
+    onViewableItemsChangedRef.current = onViewableItemsChanged;
+  }, [onViewableItemsChanged]);
 
   const viewabilityConfigCallbackPairs = useRef([
     {
       viewabilityConfig: viewabilityConfig.current,
-      onViewableItemsChanged
+      onViewableItemsChanged: (info: any) => onViewableItemsChangedRef.current(info)
     }
   ]);
+
+  const listExtraData = useMemo(() => {
+    return {
+      currentMonth,
+      calendarSize
+    };
+  }, [calendarSize, currentMonth]);
 
   return (
     <View style={style.current.flatListContainer} testID={testID}>
@@ -320,13 +556,14 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
         showsVerticalScrollIndicator={showScrollIndicator}
         showsHorizontalScrollIndicator={showScrollIndicator}
         data={items}
+        extraData={listExtraData}
         renderItem={renderItem}
         getItemLayout={getItemLayout}
         initialNumToRender={range.current}
         initialScrollIndex={initialDateIndex}
         viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs.current}
         testID={`${testID}.list`}
-        onLayout={onLayout}
+        onLayout={handleListLayout}
         removeClippedSubviews={removeClippedSubviews}
         pagingEnabled={pagingEnabled}
         scrollEnabled={scrollEnabled}
@@ -337,10 +574,12 @@ const CalendarList = (props: CalendarListProps & ContextProp, ref: any) => {
         onEndReachedThreshold={onEndReachedThreshold}
         onEndReached={onEndReached}
         nestedScrollEnabled={nestedScrollEnabled}
+        onScroll={handleScroll}
+        scrollEventThrottle={scrollEventThrottle}
         onMomentumScrollBegin={onMomentumScrollBegin}
-        onMomentumScrollEnd={onMomentumScrollEnd}
-        onScrollBeginDrag={onScrollBeginDrag}
-        onScrollEndDrag={onScrollEndDrag}
+        onMomentumScrollEnd={handleMomentumScrollEnd}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onScrollEndDrag={handleScrollEndDrag}
         contentContainerStyle={contentContainerStyle}
       />
       {renderStaticHeader()}
